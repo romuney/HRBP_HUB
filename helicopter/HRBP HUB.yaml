@@ -1042,7 +1042,9 @@ paragraphs:
       --   hrbp_n, hrbp_login, hrbp_nm, hrbp_list — прямые HRBP (несколько — через «, »; list — «ФИО (логин)»);
       --   hrbp_root_nm     — где начинается зона прямого HRBP: «сам юнит» или имя предка;
       --   add_n, add_login — допы HRBP: сколько и логины через «, » (ближние по ветке — первыми, супер-HRBP — в конце);
-      --   add_list         — допы словами: «ФИО (логин) — зона выше: <корень>, руководитель» / «… — супер-HRBP».
+      --   add_list         — допы словами: «ФИО (логин) — зона выше: <корень>, руководитель» / «… — супер-HRBP»;
+      --   add_logins       — логины допов массивом (порядок тот же);
+      --   all_logins       — все HRBP, кто видит юнит, массивом: прямые первыми, за ними допы.
       -- ============================================================================
       drop table if exists hrbp_hub_unit_hrbp;
       create table hrbp_hub_unit_hrbp as
@@ -1108,10 +1110,18 @@ paragraphs:
                      || case when x.is_super = 1 and x.depth is null then 'супер-HRBP'
                              else 'зона выше: ' || coalesce(r.nm, x.root_id) end
                      || case when x.is_head = 1 then ', руководитель' else '' end, '; '
-                     order by x.is_super, x.depth desc, x.login)                  as add_list
+                     order by x.is_super, x.depth desc, x.login)                  as add_list,
+                 array_agg(x.login order by x.is_super, x.depth desc, x.login)   as add_logins
           from x
           left join hrbp_hub_unit r on r.id = x.root_id
           group by x.unit_id
+      ),
+      al as (                                      -- все HRBP юнита: прямые, за ними допы
+          select y.unit_id, array_agg(y.login order by y.ord, y.is_super, y.depth desc, y.login) as all_logins
+          from (select d.unit_id, d.login, 0 as ord, 0 as is_super, 0 as depth from d
+                union all
+                select x.unit_id, x.login, 1, x.is_super, x.depth from x) y
+          group by y.unit_id
       ),
       pn as (                                      -- путь именами: компания / … / юнит
           select n.unit_id, string_agg(coalesce(u.nm, n.anc_id), ' / ' order by n.depth) as path_nm
@@ -1135,6 +1145,8 @@ paragraphs:
              coalesce(xg.add_n, 0)::int             as add_n,
              xg.add_login,
              xg.add_list,
+             coalesce(xg.add_logins, '{}'::text[])  as add_logins,
+             coalesce(al.all_logins, '{}'::text[])  as all_logins,
              p.data_dt
       from cu
       cross join hh_param p
@@ -1142,22 +1154,18 @@ paragraphs:
       left join dg on dg.unit_id = cu.id
       left join hrbp_hub_unit r on r.id = dg.root_id
       left join xg on xg.unit_id = cu.id
+      left join al on al.unit_id = cu.id
       distributed by (unit_id);
 
       -- Сводка в лабе usr_cross_data (как у «кто видит HRBP»; актуализирует параграф «Актуалайз лабы — HRBP юнитов»).
+      -- Владелец 27.11: только юнит, логин прямого HRBP и массивы логинов — допы отдельно, все HRBP юнита вместе.
       drop table if exists usr_cross_data.hrbp_hub_unit_hrbp;
       create table usr_cross_data.hrbp_hub_unit_hrbp as
-      select unit_nm                                                        as "юнит",
-             unit_rk                                                        as "ключ юнита",
-             lvl                                                            as "уровень",
-             path_nm                                                        as "путь",
-             hc_now                                                         as "численность",
-             coalesce(hrbp_list, '—')                                       as "прямой HRBP",
-             coalesce(hrbp_login, '—')                                      as "логин прямого HRBP",
-             coalesce(hrbp_root_nm, '—')                                    as "зона прямого HRBP с",
-             add_n                                                          as "допов",
-             coalesce(add_list, '—')                                        as "допы HRBP",
-             coalesce(add_login, '—')                                       as "логины допов"
+      select unit_nm      as management_unit_nm,
+             unit_rk      as management_unit_rk,
+             hrbp_login   as direct_hrbp_ad_login,
+             add_logins   as add_hrbp_ad_logins,
+             all_logins   as all_hrbp_ad_logins
       from hrbp_hub_unit_hrbp
       order by path_nm;
     isEnabled: true
